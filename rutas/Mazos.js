@@ -4,9 +4,8 @@ const router = require('express').Router();
 const db = require('../db/conexion');
 const verificarToken = require('../middleware/middleware');
 
-// ==========================================
 // OBTENER LOS MAZOS DEL USUARIO
-// ==========================================
+
 
 router.get('/', verificarToken, async function (req, res) {
     try {
@@ -86,13 +85,13 @@ router.get('/', verificarToken, async function (req, res) {
 });
 
 
-// ==========================================
+
 // CREAR UN MAZO
-// ==========================================
 
 router.post('/', verificarToken, async function (req, res) {
     try {
         const usuarioId = req.usuario.id;
+
         const { nombre } = req.body;
 
         const nombreMazo = nombre && nombre.trim()
@@ -123,9 +122,7 @@ router.post('/', verificarToken, async function (req, res) {
 });
 
 
-// ==========================================
 // AGREGAR CARTA AL MAZO
-// ==========================================
 
 router.post('/:id/cartas', verificarToken, async function (req, res) {
     let conexion;
@@ -251,9 +248,8 @@ router.post('/:id/cartas', verificarToken, async function (req, res) {
 });
 
 
-// ==========================================
+
 // QUITAR UNA COPIA DE UNA CARTA DEL MAZO
-// ==========================================
 
 router.delete('/:id/cartas/:cartaId', verificarToken, async function (req, res) {
     let conexion;
@@ -336,9 +332,8 @@ router.delete('/:id/cartas/:cartaId', verificarToken, async function (req, res) 
 });
 
 
-// ==========================================
+
 // ELIMINAR UN MAZO
-// ==========================================
 
 router.delete('/:id', verificarToken, async function (req, res) {
     let conexion;
