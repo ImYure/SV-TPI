@@ -4,6 +4,68 @@ const router = require("express").Router();
 const db = require("../db/conexion");
 const verificarToken = require("../middleware/middleware");
 const verificarAdmin = require("../middleware/verificarAdmin");
+const multer = require("multer");
+const path = require("path");
+const fs = require("fs");
+
+const carpetaImagenes = path.join(__dirname, "..", "imagenes", "sobres");
+
+const almacenamiento = multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, carpetaImagenes),
+    filename: (_req, file, callback) => {
+        const extension = path.extname(file.originalname).toLowerCase();
+        callback(null, `sobre-${Date.now()}${extension}`);
+    }
+});
+
+const subirImagen = multer({
+    storage: almacenamiento,
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, callback) => {
+        const permitidas = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif", ".avif"];
+        if (permitidas.includes(extension)) return callback(null, true);
+        callback(new Error("Formato de imagen no permitido."));
+    }
+});
+
+function leerCartas(body) {
+    if (Array.isArray(body.cartas)) return body.cartas;
+    if (typeof body.cartas === "string") {
+        try { return JSON.parse(body.cartas); } catch (_error) { return null; }
+    }
+    return null;
+}
+
+async function validarCartasDeCategoria(conexion, cartas, categoriaId) {
+    //solo las cartas pasan
+    if (!Array.isArray(cartas) || cartas.length === 0) {
+        return "Seleccioná al menos una carta para el sobre.";
+    }
+
+    const ids = cartas.map(carta => Number(carta.id));
+    //
+    if (ids.some(id => !Number.isInteger(id) || id <= 0)) {
+        return "Los identificadores de las cartas no son válidos.";
+    }
+    //Evitamos cartas repetidas
+    if (new Set(ids).size !== ids.length) {
+        return "No se pueden repetir cartas en la lista.";
+    }
+
+    const placeholders = ids.map(() => "?").join(",");
+    
+    const [encontradas] = await conexion.query(
+        `SELECT id, categoria_id FROM cartas WHERE id IN (${placeholders})`, ids
+    );
+
+    if (encontradas.length !== ids.length) {
+        return "Una o más cartas seleccionadas ya no existen.";
+    }
+    if (encontradas.some(carta => Number(carta.categoria_id) !== Number(categoriaId))) {
+        return "Todas las cartas del sobre deben pertenecer a la categoría seleccionada.";
+    }
+    return null;
+}
 
 
 // OBTENER TODOS LOS SOBRES
@@ -72,7 +134,7 @@ router.get("/", async function (req, res) {
 // CREAR SOBRE (ADMINISTRADOR)
 // ==========================================
 
-router.post("/", verificarToken, verificarAdmin, async function (req, res) {
+router.post("/", verificarToken, verificarAdmin, subirImagen.single("imagen"), async function (req, res) {
 
     const {
         nombre,
@@ -81,8 +143,9 @@ router.post("/", verificarToken, verificarAdmin, async function (req, res) {
         cantidad_carta,
         categoria_id,
         imagen,
-        cartas
     } = req.body;
+    const cartas = leerCartas(req.body);
+    const nombreImagen = req.file ? req.file.filename : (imagen || null);
 
     if (
         !nombre ||
@@ -92,46 +155,34 @@ router.post("/", verificarToken, verificarAdmin, async function (req, res) {
         !Array.isArray(cartas) ||
         cartas.length === 0
     ) {
+        if (req.file) fs.unlink(req.file.path, () => {});
         return res.status(400).json({
             mensaje: "Faltan datos para crear el sobre"
         });
     }
 
     if (
+        !Number.isFinite(Number(precio)) ||
         Number(precio) < 0 ||
         !Number.isInteger(Number(cantidad_carta)) ||
-        Number(cantidad_carta) <= 0
+        Number(cantidad_carta) <= 0 ||
+        Number(cantidad_carta) > 30
     ) {
+        if (req.file) fs.unlink(req.file.path, () => {});
         return res.status(400).json({
             mensaje: "El precio o la cantidad de cartas no son válidos"
         });
     }
 
-    const idsCartas = cartas.map(function (carta) {
-        return Number(carta.id);
-    });
-
-    if (new Set(idsCartas).size !== idsCartas.length) {
-        return res.status(400).json({
-            mensaje: "No se pueden repetir cartas en la lista"
-        });
-    }
-
-    for (const carta of cartas) {
-
-        if (
-            !Number.isInteger(Number(carta.id)) ||
-            Number(carta.id) <= 0
-        ) {
-            return res.status(400).json({
-                mensaje: "Los ID de las cartas no son válidos"
-            });
-        }
-    }
-
     const conexion = await db.getConnection();
 
     try {
+        const errorValidacion = await validarCartasDeCategoria(conexion, cartas, categoria_id);
+        if (errorValidacion) {
+            if (req.file) fs.unlink(req.file.path, () => {});
+            return res.status(400).json({ mensaje: errorValidacion });
+        }
+
         await conexion.beginTransaction();
 
         const [resultado] = await conexion.query(
@@ -144,7 +195,7 @@ router.post("/", verificarToken, verificarAdmin, async function (req, res) {
                 precio,
                 cantidad_carta,
                 categoria_id,
-                imagen || null
+                nombreImagen
             ]
         );
 
@@ -171,6 +222,7 @@ router.post("/", verificarToken, verificarAdmin, async function (req, res) {
 
     } catch (error) {
         await conexion.rollback();
+        if (req.file) fs.unlink(req.file.path, () => {});
 
         console.error("Error al crear sobre:", error);
 
@@ -188,7 +240,7 @@ router.post("/", verificarToken, verificarAdmin, async function (req, res) {
 // MODIFICAR SOBRE (ADMINISTRADOR)
 // ==========================================
 
-router.put("/:id", verificarToken, verificarAdmin, async function (req, res) {
+router.put("/:id", verificarToken, verificarAdmin, subirImagen.single("imagen"), async function (req, res) {
 
     const { id } = req.params;
 
@@ -199,8 +251,9 @@ router.put("/:id", verificarToken, verificarAdmin, async function (req, res) {
         cantidad_carta,
         categoria_id,
         imagen,
-        cartas
     } = req.body;
+    const cartas = leerCartas(req.body);
+    const nombreImagen = req.file ? req.file.filename : (imagen || null);
 
     if (
         !nombre ||
@@ -208,59 +261,50 @@ router.put("/:id", verificarToken, verificarAdmin, async function (req, res) {
         cantidad_carta === undefined ||
         !categoria_id
     ) {
+        if (req.file) fs.unlink(req.file.path, () => {});
         return res.status(400).json({
             mensaje: "Faltan datos para modificar el sobre"
         });
     }
 
     if (
+        !Number.isFinite(Number(precio)) ||
         Number(precio) < 0 ||
         !Number.isInteger(Number(cantidad_carta)) ||
-        Number(cantidad_carta) <= 0
+        Number(cantidad_carta) <= 0 ||
+        Number(cantidad_carta) > 30
     ) {
+        if (req.file) fs.unlink(req.file.path, () => {});
         return res.status(400).json({
             mensaje: "El precio o la cantidad de cartas no son válidos"
         });
     }
 
-    if (cartas !== undefined && !Array.isArray(cartas)) {
-        return res.status(400).json({
-            mensaje: "La lista de cartas no es válida"
-        });
-    }
-
-    if (Array.isArray(cartas)) {
-
-        const idsCartas = cartas.map(function (carta) {
-            return Number(carta.id);
-        });
-
-        if (
-            cartas.length === 0 ||
-            new Set(idsCartas).size !== idsCartas.length
-        ) {
-            return res.status(400).json({
-                mensaje: "La lista de cartas está vacía o contiene repetidas"
-            });
-        }
-
-        for (const carta of cartas) {
-
-            if (
-                !Number.isInteger(Number(carta.id)) ||
-                Number(carta.id) <= 0
-            ) {
-                return res.status(400).json({
-                    mensaje: "Los ID de las cartas no son válidos"
-                });
-            }
-        }
+    if (!Array.isArray(cartas) || cartas.length === 0) {
+        if (req.file) fs.unlink(req.file.path, () => {});
+        return res.status(400).json({ mensaje: "Seleccioná al menos una carta para el sobre." });
     }
 
     const conexion = await db.getConnection();
 
     try {
+        const errorValidacion = await validarCartasDeCategoria(conexion, cartas, categoria_id);
+        if (errorValidacion) {
+            if (req.file) fs.unlink(req.file.path, () => {});
+            return res.status(400).json({ mensaje: errorValidacion });
+        }
+
         await conexion.beginTransaction();
+
+        const [imagenAnterior] = await conexion.query(
+            "SELECT imagen FROM sobres WHERE id = ? FOR UPDATE", [id]
+        );
+
+        if (imagenAnterior.length === 0) {
+            await conexion.rollback();
+            if (req.file) fs.unlink(req.file.path, () => {});
+            return res.status(404).json({ mensaje: "No se encontró el sobre" });
+        }
 
         const [resultado] = await conexion.query(
             `UPDATE sobres
@@ -277,18 +321,10 @@ router.put("/:id", verificarToken, verificarAdmin, async function (req, res) {
                 precio,
                 cantidad_carta,
                 categoria_id,
-                imagen || null,
+                nombreImagen,
                 id
             ]
         );
-
-        if (resultado.affectedRows === 0) {
-            await conexion.rollback();
-
-            return res.status(404).json({
-                mensaje: "No se encontró el sobre"
-            });
-        }
 
         if (Array.isArray(cartas)) {
 
@@ -312,12 +348,18 @@ router.put("/:id", verificarToken, verificarAdmin, async function (req, res) {
 
         await conexion.commit();
 
+        if (req.file && imagenAnterior[0]?.imagen) {
+            const rutaAnterior = path.join(carpetaImagenes, path.basename(imagenAnterior[0].imagen));
+            fs.unlink(rutaAnterior, () => {});
+        }
+
         res.json({
             mensaje: "Sobre modificado correctamente"
         });
 
     } catch (error) {
         await conexion.rollback();
+        if (req.file) fs.unlink(req.file.path, () => {});
 
         console.error("Error al modificar sobre:", error);
 
@@ -344,6 +386,10 @@ router.delete("/:id", verificarToken, verificarAdmin, async function (req, res) 
     try {
         await conexion.beginTransaction();
 
+        const [sobresExistentes] = await conexion.query(
+            "SELECT imagen FROM sobres WHERE id = ?", [id]
+        );
+
         await conexion.query(
             "DELETE FROM sobres_cartas WHERE sobres_id = ?",
             [id]
@@ -363,6 +409,11 @@ router.delete("/:id", verificarToken, verificarAdmin, async function (req, res) 
         }
 
         await conexion.commit();
+
+        if (sobresExistentes[0]?.imagen) {
+            const rutaImagen = path.join(carpetaImagenes, path.basename(sobresExistentes[0].imagen));
+            fs.unlink(rutaImagen, () => {});
+        }
 
         res.json({
             mensaje: "Sobre eliminado correctamente"
@@ -494,273 +545,138 @@ router.post("/comprar/:id", verificarToken, async function (req, res) {
 // ABRIR SOBRE
 // ==========================================
 
-// Probabilidades fijas
-const probabilidades = {
-    comun: 70,
-    rara: 25,
-    legendaria: 5
-};
+// Probabilidades base del juego. Si falta una rareza en un sobre,
+// sus probabilidades se redistribuyen proporcionalmente entre las disponibles.
+const probabilidadesBase = { 1: 70, 2: 25, 3: 5 };
 
-// Sortear rareza
-function sortearRareza() {
-
-    const total =
-        probabilidades.comun +
-        probabilidades.rara +
-        probabilidades.legendaria;
-
-    if (total !== 100) {
-        throw new Error("Las probabilidades deben sumar 100.");
-    }
-
-    const numero = Math.floor(Math.random() * 100) + 1;
-
-    if (numero <= probabilidades.comun) {
-        return 1;
-    } else if (numero <= probabilidades.comun + probabilidades.rara) {
-        return 2;
-    } else {
-        return 3;
-    }
-}
-
-// Buscar una carta aleatoria de una rareza
-async function buscarCartas(conexion, sobreId, categoriaId, rarezaId) {
-
-    const sql = `
-        SELECT
-            c.id,
-            c.nombre,
-            c.descripcion,
-            c.imagen,
-            c.precio,
-            c.ataque,
-            c.defensa,
-            c.vida,
-            c.velocidad,
-            c.critico,
-            c.categoria_id,
-            c.rareza_id,
-            cat.nombre AS categoria,
-            r.nombre AS rareza
-        FROM cartas c
-        INNER JOIN sobres_cartas sc ON sc.cartas_id = c.id
-        LEFT JOIN categoria cat ON c.categoria_id = cat.id
-        LEFT JOIN rareza r ON c.rareza_id = r.id
-        WHERE sc.sobres_id = ?
-        AND c.categoria_id = ?
-        AND c.rareza_id = ?
-        ORDER BY RAND()
-        LIMIT 1
-    `;
-
-    const [resultado] = await conexion.query(
-        sql,
-        [sobreId, categoriaId, rarezaId]
+function sortearRareza(rarezasDisponibles) {
+    const total = rarezasDisponibles.reduce(
+        (suma, rareza) => suma + probabilidadesBase[rareza], 0
     );
+    if (total <= 0) throw new Error("El sobre no tiene rarezas válidas.");
 
-    if (resultado.length === 0) {
-        return null;
+    let numero = Math.random() * total;
+    for (const rareza of rarezasDisponibles) {
+        numero -= probabilidadesBase[rareza];
+        if (numero < 0) return rareza;
     }
-
-    return resultado[0];
+    return rarezasDisponibles[rarezasDisponibles.length - 1];
 }
 
 router.post("/abrir/:id", verificarToken, async function (req, res) {
-
     const { id } = req.params;
     const usuarioId = req.usuario.id;
-
     const conexion = await db.getConnection();
 
     try {
-
         await conexion.beginTransaction();
 
-        // Buscar sobre
         const [sobres] = await conexion.query(
             `SELECT id, nombre, cantidad_carta, categoria_id
-            FROM sobres
-            WHERE id = ?`,
-            [id]
+             FROM sobres WHERE id = ? FOR UPDATE`, [id]
         );
-
         if (sobres.length === 0) {
             await conexion.rollback();
-
-            return res.status(404).json({
-                mensaje: "El sobre no existe"
-            });
+            return res.status(404).json({ mensaje: "El sobre no existe" });
         }
-
         const sobre = sobres[0];
 
-        // Comprobar inventario
         const [sobresUsuario] = await conexion.query(
-            `SELECT id, cantidad
-            FROM usuario_sobres
-            WHERE usuario_id = ? AND sobre_id = ?
-            FOR UPDATE`,
+            `SELECT id, cantidad FROM usuario_sobres
+             WHERE usuario_id = ? AND sobre_id = ? FOR UPDATE`,
             [usuarioId, id]
         );
-
-        if (
-            sobresUsuario.length === 0 ||
-            Number(sobresUsuario[0].cantidad) <= 0
-        ) {
+        if (sobresUsuario.length === 0 || Number(sobresUsuario[0].cantidad) <= 0) {
             await conexion.rollback();
-
-            return res.status(400).json({
-                mensaje: "No tienes este sobre en tu inventario"
-            });
+            return res.status(400).json({ mensaje: "No tienes este sobre en tu inventario" });
         }
 
-        // Comprobar que el sobre tenga cartas asignadas
-        const [cartasAsignadas] = await conexion.query(
-            `SELECT cartas_id
-            FROM sobres_cartas
-            WHERE sobres_id = ?`,
-            [id]
-        );
-
-        if (cartasAsignadas.length === 0) {
+        const cantidadCartas = Number(sobre.cantidad_carta);
+        if (!Number.isInteger(cantidadCartas) || cantidadCartas < 1 || cantidadCartas > 30) {
             await conexion.rollback();
-
-            return res.status(400).json({
-                mensaje: "Este sobre no tiene cartas asignadas"
-            });
+            return res.status(400).json({ mensaje: "La cantidad de cartas del sobre no es válida" });
         }
 
-        // Comprobar que existan las tres rarezas
-        const [rarezasDisponibles] = await conexion.query(
-            `SELECT DISTINCT c.rareza_id
-            FROM cartas c
-            INNER JOIN sobres_cartas sc ON sc.cartas_id = c.id
-            WHERE sc.sobres_id = ?
-            AND c.categoria_id = ?`,
+        // Se consideran únicamente las cartas realmente existentes y de la categoría del sobre.
+        const [cartasDisponibles] = await conexion.query(
+            `SELECT c.id, c.nombre, c.descripcion, c.imagen, c.precio,
+                    c.ataque, c.defensa, c.vida, c.velocidad, c.critico,
+                    c.categoria_id, c.rareza_id,
+                    cat.nombre AS categoria, r.nombre AS rareza
+             FROM sobres_cartas sc
+             INNER JOIN cartas c ON c.id = sc.cartas_id
+             LEFT JOIN categoria cat ON cat.id = c.categoria_id
+             LEFT JOIN rareza r ON r.id = c.rareza_id
+             WHERE sc.sobres_id = ? AND c.categoria_id = ?
+               AND c.rareza_id IN (1, 2, 3)`,
             [id, sobre.categoria_id]
         );
 
-        const idsNecesarios = [1, 2, 3];
-
-        for (const rarezaId of idsNecesarios) {
-
-            const existe = rarezasDisponibles.some(
-                r => Number(r.rareza_id) === rarezaId
-            );
-
-            if (!existe) {
-
-                const nombres = {
-                    1: "común",
-                    2: "rara",
-                    3: "legendaria"
-                };
-
-                await conexion.rollback();
-
-                return res.status(400).json({
-                    mensaje: `No hay cartas de rareza ${nombres[rarezaId]} disponibles en este sobre`
-                });
-            }
-        }
-
-        // Sortear cartas según la cantidad del sobre
-        const cartasObtenidas = [];
-        const cantidadCartas = Number(sobre.cantidad_carta);
-
-        if (!Number.isInteger(cantidadCartas) || cantidadCartas <= 0) {
+        if (cartasDisponibles.length === 0) {
             await conexion.rollback();
-
             return res.status(400).json({
-                mensaje: "La cantidad de cartas del sobre no es válida"
+                mensaje: "Este sobre no tiene cartas válidas de su categoría. Revisá las cartas asignadas."
             });
         }
 
-        while (cartasObtenidas.length < cantidadCartas) {
+        const cartasPorRareza = {
+            1: cartasDisponibles.filter(carta => Number(carta.rareza_id) === 1),
+            2: cartasDisponibles.filter(carta => Number(carta.rareza_id) === 2),
+            3: cartasDisponibles.filter(carta => Number(carta.rareza_id) === 3)
+        };
+        const rarezasDisponibles = Object.keys(cartasPorRareza)
+            .map(Number)
+            .filter(rareza => cartasPorRareza[rareza].length > 0);
 
-            const rarezaId = sortearRareza();
-
-            const carta = await buscarCartas(
-                conexion,
-                id,
-                sobre.categoria_id,
-                rarezaId
-            );
-
-            if (carta !== null) {
-                cartasObtenidas.push(carta);
-            }
+        const cartasObtenidas = [];
+        for (let i = 0; i < cantidadCartas; i++) {
+            const rarezaElegida = sortearRareza(rarezasDisponibles);
+            const grupo = cartasPorRareza[rarezaElegida];
+            const indice = Math.floor(Math.random() * grupo.length);
+            cartasObtenidas.push(grupo[indice]);
         }
 
-        // Descontar un sobre del inventario
+        // Consumir exactamente un sobre.
         if (Number(sobresUsuario[0].cantidad) === 1) {
-
-            await conexion.query(
-                "DELETE FROM usuario_sobres WHERE id = ?",
-                [sobresUsuario[0].id]
-            );
-
+            await conexion.query("DELETE FROM usuario_sobres WHERE id = ?", [sobresUsuario[0].id]);
         } else {
-
             await conexion.query(
-                `UPDATE usuario_sobres
-                SET cantidad = cantidad - 1
-                WHERE id = ?`,
+                "UPDATE usuario_sobres SET cantidad = cantidad - 1 WHERE id = ?",
                 [sobresUsuario[0].id]
             );
         }
 
-        // Guardar las cartas obtenidas
+        // Guardar las cartas obtenidas en el inventario del usuario.
         for (const carta of cartasObtenidas) {
-
             const [cartasUsuario] = await conexion.query(
-                `SELECT id, cantidad
-                FROM usuario_cartas
-                WHERE usuario_id = ? AND carta_id = ?
-                FOR UPDATE`,
+                `SELECT id, cantidad FROM usuario_cartas
+                 WHERE usuario_id = ? AND carta_id = ? FOR UPDATE`,
                 [usuarioId, carta.id]
             );
-
             if (cartasUsuario.length > 0) {
-
                 await conexion.query(
-                    `UPDATE usuario_cartas
-                    SET cantidad = cantidad + 1
-                    WHERE id = ?`,
+                    "UPDATE usuario_cartas SET cantidad = cantidad + 1 WHERE id = ?",
                     [cartasUsuario[0].id]
                 );
-
             } else {
-
                 await conexion.query(
-                    `INSERT INTO usuario_cartas
-                    (usuario_id, carta_id, cantidad)
-                    VALUES (?, ?, 1)`,
-                    [usuarioId, carta.id]
+                    `INSERT INTO usuario_cartas (usuario_id, carta_id, cantidad)
+                     VALUES (?, ?, 1)`, [usuarioId, carta.id]
                 );
             }
         }
 
         await conexion.commit();
-
-        res.json({
+        return res.json({
             mensaje: "¡Sobre abierto correctamente!",
             sobre: sobre.nombre,
-            cartasObtenidas: cartasObtenidas,
+            cartasObtenidas,
             cantidad: cartasObtenidas.length
         });
-
     } catch (error) {
-
         await conexion.rollback();
-
         console.error("Error al abrir sobre:", error);
-
-        res.status(500).json({
-            mensaje: "Error al abrir el sobre"
-        });
-
+        return res.status(500).json({ mensaje: "Error al abrir el sobre" });
     } finally {
         conexion.release();
     }
