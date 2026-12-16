@@ -6,9 +6,7 @@ const verificarToken = require("../middleware/middleware");
 const verificarAdmin = require("../middleware/verificarAdmin");
 
 
-// ==========================================
 // OBTENER TODOS LOS SOBRES
-// ==========================================
 
 router.get("/", async function (req, res) {
     try {
@@ -23,7 +21,6 @@ router.get("/", async function (req, res) {
                 s.imagen,
                 c.nombre AS categoria,
                 sc.cartas_id,
-                sc.probabilidad,
                 ca.nombre AS nombre_carta
             FROM sobres s
             LEFT JOIN categoria c ON s.categoria_id = c.id
@@ -52,8 +49,7 @@ router.get("/", async function (req, res) {
             if (fila.cartas_id) {
                 sobres[fila.id].cartas.push({
                     id: fila.cartas_id,
-                    nombre: fila.nombre_carta,
-                    probabilidad: fila.probabilidad
+                    nombre: fila.nombre_carta
                 });
             }
         });
@@ -122,16 +118,13 @@ router.post("/", verificarToken, verificarAdmin, async function (req, res) {
     }
 
     for (const carta of cartas) {
-        const probabilidad = Number(carta.probabilidad);
 
         if (
-            !carta.id ||
-            !Number.isFinite(probabilidad) ||
-            probabilidad < 0 ||
-            probabilidad > 100
+            !Number.isInteger(Number(carta.id)) ||
+            Number(carta.id) <= 0
         ) {
             return res.status(400).json({
-                mensaje: "Las cartas o sus probabilidades no son válidas"
+                mensaje: "Los ID de las cartas no son válidos"
             });
         }
     }
@@ -161,11 +154,10 @@ router.post("/", verificarToken, verificarAdmin, async function (req, res) {
             await conexion.query(
                 `INSERT INTO sobres_cartas
                 (sobres_id, cartas_id, probabilidad)
-                VALUES (?, ?, ?)`,
+                VALUES (?, ?, 0)`,
                 [
                     sobreId,
-                    carta.id,
-                    carta.probabilidad
+                    carta.id
                 ]
             );
         }
@@ -253,16 +245,13 @@ router.put("/:id", verificarToken, verificarAdmin, async function (req, res) {
         }
 
         for (const carta of cartas) {
-            const probabilidad = Number(carta.probabilidad);
 
             if (
-                !carta.id ||
-                !Number.isFinite(probabilidad) ||
-                probabilidad < 0 ||
-                probabilidad > 100
+                !Number.isInteger(Number(carta.id)) ||
+                Number(carta.id) <= 0
             ) {
                 return res.status(400).json({
-                    mensaje: "Las cartas o sus probabilidades no son válidas"
+                    mensaje: "Los ID de las cartas no son válidos"
                 });
             }
         }
@@ -312,11 +301,10 @@ router.put("/:id", verificarToken, verificarAdmin, async function (req, res) {
                 await conexion.query(
                     `INSERT INTO sobres_cartas
                     (sobres_id, cartas_id, probabilidad)
-                    VALUES (?, ?, ?)`,
+                    VALUES (?, ?, 0)`,
                     [
                         id,
-                        carta.id,
-                        carta.probabilidad
+                        carta.id
                     ]
                 );
             }

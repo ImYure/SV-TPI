@@ -141,7 +141,7 @@ router.post("/registro", async function (req, res) {
                 [usuarioId]
             );
 
-
+            
         // Confirmar ambas operaciones
         await conexionTransaccion.commit();
         transaccionIniciada = false;
